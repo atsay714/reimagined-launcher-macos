@@ -907,6 +907,19 @@ public sealed class LadderBundleService(
                 File.Copy(path, target, overwrite: playerFilter);
             }
         }
+
+        var sourceLegacyFilter = Path.Combine(modRoot, "d2rloader", "config", "filter.json");
+        var stagedFilterDir = Path.Combine(stagedModRoot, "d2rloader", "config", "filter");
+        var stagedLegacyFilter = Path.Combine(stagedModRoot, "d2rloader", "config", "filter.json");
+        var hasSourceLegacy = File.Exists(sourceLegacyFilter)
+                              && (File.GetAttributes(sourceLegacyFilter) & FileAttributes.ReparsePoint) == 0;
+        if (!hasSourceLegacy
+            && Directory.Exists(stagedFilterDir)
+            && Directory.EnumerateFiles(stagedFilterDir, "*.json", SearchOption.TopDirectoryOnly).Any()
+            && File.Exists(stagedLegacyFilter))
+        {
+            File.Delete(stagedLegacyFilter);
+        }
     }
 
     /// <summary>
@@ -986,6 +999,12 @@ public sealed class LadderBundleService(
         }
         else
         {
+            if (D2RLoaderService.IsInstalled(installDirectory))
+            {
+                throw new InvalidOperationException(
+                    $"D2RLoader {bundle.Compatibility.RequiredD2RLoaderVersion} or newer is required for this ladder, and automatic D2RLoader upgrades are disabled. Wait for a pinned loader build or update D2RLoader manually.");
+            }
+
             progress?.Report(new LadderBundleProgress(
                 $"Installing D2RLoader {bundle.Compatibility.RequiredD2RLoaderVersion}..."));
             await loaderInstaller.InstallAsync(

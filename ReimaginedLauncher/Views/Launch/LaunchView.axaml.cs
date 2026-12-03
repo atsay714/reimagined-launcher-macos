@@ -31,7 +31,6 @@ public partial class LaunchView : UserControl
     private bool _isSteamSetupRunning;
     private bool _isLoaderInstallPromptOpen;
     private bool _hasPromptedForMissingLoader;
-    private string? _loaderUpdatePromptedVersion;
     private bool _isRefreshingLadders;
     private bool _isRefreshingLadderPolicy;
     private bool _ladderAuthenticationRefreshPending;
@@ -278,10 +277,9 @@ public partial class LaunchView : UserControl
         var state = (Bounds.Width, ladder);
         if (_heroLayout == state) return;
         _heroLayout = state;
-        var available = Math.Max(0, Bounds.Width - 16);
         ConfigureGrid(HeroGrid, wide ? 2 : 1, wide ? 2 : 4);
         if (wide) HeroGrid.ColumnDefinitions = new ColumnDefinitions(Bounds.Width < 1150 ? "*,230" : "*,280");
-                PositionGridChild(ExperienceGrid, 0, 0);
+        PositionGridChild(ExperienceGrid, 0, 0);
         PositionGridChild(LaunchPanel, wide ? 1 : 0, wide ? 0 : 1);
         PositionGridChild(HeroLaunchWarnings, wide ? 1 : 0, wide ? 1 : 2);
         PositionGridChild(NormalModRepairBanner, 0, wide ? 1 : 3);
@@ -298,19 +296,12 @@ public partial class LaunchView : UserControl
         HeroSummaryPanel.IsVisible = false;
         ServerRegionsPlaceholder.IsVisible = false;
         LaunchActionsPanel.Orientation = Orientation.Vertical;
-        ConfigureGrid(FilterSelectionGrid, 3, 1);
-        FilterSelectionGrid.ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto");
-        Grid.SetColumnSpan(AccountFiltersComboBox, 1);
-        PositionGridChild(AccountFiltersComboBox, 0, 0);
-        PositionGridChild(ApplyAccountFilterButton, 1, 0);
-        PositionGridChild(FilterInstallIndicator, 2, 0);
-        var filterStrip = wide && !ladder;
-        ConfigureGrid(HeroFilterContent, filterStrip ? 2 : 1, filterStrip ? 1 : 2);
-        if (filterStrip) HeroFilterContent.ColumnDefinitions = new ColumnDefinitions("260,*");
+        ConfigureGrid(FilterSelectionGrid, 2, 1);
+        FilterSelectionGrid.ColumnDefinitions = new ColumnDefinitions("Auto,*");
+        PositionGridChild(FilterInstallIndicator, 0, 0);
+        PositionGridChild(FilterSyncSummaryText, 1, 0);
+        ConfigureGrid(HeroFilterContent, 1, 1);
         PositionGridChild(HeroFilterContent.Children[0], 0, 0);
-        PositionGridChild(HeroFilterContent.Children[1], filterStrip ? 1 : 0, filterStrip ? 0 : 1);
-        FilterSelectionGrid.Width = Math.Min(620, Math.Max(0, (wide && ladder ? (available - 24) / 3 : filterStrip ? available - 290 : available) - 28));
-        FilterSelectionGrid.HorizontalAlignment = HorizontalAlignment.Left;
         HeroFilterContent.InvalidateMeasure();
         // Reset Avalonia's cached cell placement when the hidden policy panel changes columns.
         LaunchSectionsGrid.Children.Remove(LadderPolicyPanel);
@@ -513,9 +504,12 @@ public partial class LaunchView : UserControl
         }
         var selectedLoaderType = SelectedLadder?.LoaderType ?? LadderLoaderType.D2RLoader;
         var isLadderSetupAction = _ladderAction is LadderAction.Download or LadderAction.Update or LadderAction.Restore;
+        var hasPinnedLadderLoader = SelectedLadder?.EffectiveRequiredLoader is not null;
+        var allowMissingLadderLoader = isLadderSetupAction
+                                       && (selectedLoaderType == LadderLoaderType.ReimaginedLoader || hasPinnedLadderLoader);
         RefreshD2RLoaderState(profile, _loaderInventory);
         var loaderAvailable = isLadderExperience
-            ? D2RLoaderService.CanUseLadderLoader(profile, selectedLoaderType, allowMissingLoader: isLadderSetupAction, out var loaderUnavailableReason)
+            ? D2RLoaderService.CanUseLadderLoader(profile, selectedLoaderType, allowMissingLoader: allowMissingLadderLoader, out var loaderUnavailableReason)
             : D2RLoaderService.CanUseOnlineExperience(profile, out loaderUnavailableReason);
 
         OfflineExperienceButton.Classes.Set("selected", profile.LaunchExperience == LaunchExperience.Offline);
@@ -751,6 +745,9 @@ public partial class LaunchView : UserControl
 
         var isReimaginedLadder = profile.LaunchExperience == LaunchExperience.Ladder
                                  && SelectedLadder?.LoaderType == LadderLoaderType.ReimaginedLoader;
+        var isPinnedD2RLoaderLadder = profile.LaunchExperience == LaunchExperience.Ladder
+                                      && !isReimaginedLadder
+                                      && SelectedLadder?.EffectiveRequiredLoader is not null;
         if (isReimaginedLadder)
         {
             var reimaginedProblem = InstallDirectoryValidator.IsValidInstallDirectory(profile.InstallDirectory)
@@ -776,7 +773,9 @@ public partial class LaunchView : UserControl
                 ? $"D2RLoader {inventory.Version ?? "unknown version"} detected beside D2R.exe. "
                   + $"Found {inventory.Plugins.Count} plugin{(inventory.Plugins.Count == 1 ? string.Empty : "s")} and "
                   + $"{inventory.Patches.Count} patch manifest{(inventory.Patches.Count == 1 ? string.Empty : "s")}."
-                : "Place D2RLoader.exe in the same folder as D2R.exe to enable this experience.";
+                : isPinnedD2RLoaderLadder
+                    ? "Use Download or Update to install this ladder's D2RLoader build beside D2R.exe."
+                    : "Place D2RLoader.exe in the same folder as D2R.exe to enable this experience.";
         }
 
         var disabledScopes = new[]
@@ -790,11 +789,12 @@ public partial class LaunchView : UserControl
             ? "Global and Reimagined extension loading are enabled in d2rloader.toml."
             : $"Disabled by d2rloader.toml: {string.Join(", ", disabledScopes!)}.";
 
-        var canUseOnline = isReimaginedLadder
+        var canUseOnline = profile.LaunchExperience == LaunchExperience.Ladder
             ? D2RLoaderService.CanUseLadderLoader(
                 profile,
-                LadderLoaderType.ReimaginedLoader,
-                allowMissingLoader: _ladderAction is LadderAction.Download or LadderAction.Update or LadderAction.Restore,
+                SelectedLadder?.LoaderType ?? LadderLoaderType.D2RLoader,
+                allowMissingLoader: _ladderAction is LadderAction.Download or LadderAction.Update or LadderAction.Restore
+                                    && (isReimaginedLadder || isPinnedD2RLoaderLadder),
                 out var reason)
             : D2RLoaderService.CanUseOnlineExperience(profile, out reason);
         LoaderWarningBanner.IsVisible = !canUseOnline;
@@ -914,7 +914,11 @@ public partial class LaunchView : UserControl
             RefreshInstallDirectoryState();
         }
 
-        if (experience is LaunchExperience.Online or LaunchExperience.Ladder)
+        if (D2RLoaderInstallerService.ShouldPromptForInstall(
+                profile.InstallDirectory,
+                experience,
+                SelectedLadder?.LoaderType,
+                SelectedLadder?.EffectiveRequiredLoader is not null))
         {
             await PromptInstallD2RLoaderAsync(profile);
         }
@@ -929,10 +933,11 @@ public partial class LaunchView : UserControl
             || _isLaunching || _isRunningLadderAction || MainWindow.IsInstallInProgress
             || MainWindow.IsGameRunning()
             || profile.Type == InstallationType.D2RMM
-            || profile.LaunchExperience is not (LaunchExperience.Online or LaunchExperience.Ladder)
-            || (profile.LaunchExperience == LaunchExperience.Ladder && SelectedLadder?.LoaderType == LadderLoaderType.ReimaginedLoader)
-            || !InstallDirectoryValidator.IsValidInstallDirectory(profile.InstallDirectory)
-            || D2RLoaderService.IsInstalled(profile.InstallDirectory)
+            || !D2RLoaderInstallerService.ShouldPromptForInstall(
+                profile.InstallDirectory,
+                profile.LaunchExperience,
+                SelectedLadder?.LoaderType,
+                SelectedLadder?.EffectiveRequiredLoader is not null)
             || TopLevel.GetTopLevel(this) is not Window { IsVisible: true })
         {
             return;
@@ -944,9 +949,15 @@ public partial class LaunchView : UserControl
 
     private async Task PromptInstallD2RLoaderAsync(InstallationProfile profile)
     {
+        // Prompting to upgrade an already-installed D2RLoader is intentionally disabled
+        // because D2RLoader 1.4+ breaks plugin compatibility without warning. Pinned
+        // ladders continue to install their verified build through LadderBundleService.
         if (_isLoaderInstallPromptOpen
-            || (profile.LaunchExperience == LaunchExperience.Ladder && SelectedLadder?.LoaderType == LadderLoaderType.ReimaginedLoader)
-            || !InstallDirectoryValidator.IsValidInstallDirectory(profile.InstallDirectory)
+            || !D2RLoaderInstallerService.ShouldPromptForInstall(
+                profile.InstallDirectory,
+                profile.LaunchExperience,
+                SelectedLadder?.LoaderType,
+                SelectedLadder?.EffectiveRequiredLoader is not null)
             || TopLevel.GetTopLevel(this) is not Window owner)
         {
             return;
@@ -955,53 +966,17 @@ public partial class LaunchView : UserControl
         _isLoaderInstallPromptOpen = true;
         try
         {
-            var inventory = D2RLoaderService.Discover(profile.InstallDirectory, profile.LaunchExperience);
-            D2RLoaderUpdateCheckResult? update = null;
-            if (inventory.IsInstalled)
-            {
-                // A pinned ladder installs its own build through the ladder Update action.
-                if (profile.LaunchExperience == LaunchExperience.Ladder && SelectedLadder?.EffectiveRequiredLoader is not null)
-                {
-                    return;
-                }
-
-                try
-                {
-                    update = await _d2rLoaderInstallerService.CheckForUpdateAsync(profile.InstallDirectory);
-                }
-                catch (Exception exception)
-                {
-                    LaunchDiagnostics.LogException("D2RLoader update check failed", exception);
-                    return;
-                }
-
-                if (!update.IsUpdateAvailable
-                    || string.Equals(
-                        _loaderUpdatePromptedVersion,
-                        update.LatestVersion,
-                        StringComparison.OrdinalIgnoreCase))
-                {
-                    return;
-                }
-
-                _loaderUpdatePromptedVersion = update.LatestVersion;
-            }
-
             var installed = await ShowD2RLoaderInstallDialogAsync(
                 owner,
-                profile.InstallDirectory!,
-                update);
+                profile.InstallDirectory!);
             if (!installed)
             {
                 return;
             }
 
-            var action = update is null ? "installed" : $"updated to {update.LatestVersion}";
-            LaunchDiagnostics.Log($"D2RLoader {action} at {profile.InstallDirectory}.");
+            LaunchDiagnostics.Log($"D2RLoader installed at {profile.InstallDirectory}.");
             Notifications.SendNotification(
-                update is null
-                    ? "D2RLoader installed. Online and Ladder modes are now ready to use."
-                    : $"D2RLoader updated to {update.LatestVersion}.",
+                "D2RLoader installed. Online and Ladder modes are now ready to use.",
                 "Success");
             RefreshInstallDirectoryState();
             await RefreshLadderStateAsync();
@@ -1014,17 +989,15 @@ public partial class LaunchView : UserControl
 
     private async Task<bool> ShowD2RLoaderInstallDialogAsync(
         Window owner,
-        string installDirectory,
-        D2RLoaderUpdateCheckResult? update = null)
+        string installDirectory)
     {
-        var isUpdate = update is not null;
         var dialog = new Window
         {
             Width = 520,
             SizeToContent = SizeToContent.Height,
             CanResize = false,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Title = isUpdate ? "Update D2RLoader?" : "Install D2RLoader?"
+            Title = "Install D2RLoader?"
         };
 
         var statusText = new TextBlock
@@ -1041,7 +1014,7 @@ public partial class LaunchView : UserControl
         };
         var installButton = new Button
         {
-            Content = isUpdate ? "Download and Update" : "Download and Install",
+            Content = "Download and Install",
             Classes = { "accent" },
             MinWidth = 156
         };
@@ -1082,13 +1055,9 @@ public partial class LaunchView : UserControl
             {
                 await _d2rLoaderInstallerService.InstallAsync(
                     installDirectory,
-                    progress,
-                    minimumVersion: update?.LatestVersion,
-                    forceDownload: isUpdate);
+                    progress);
                 isInstalled = true;
-                statusText.Text = isUpdate
-                    ? $"D2RLoader {update!.LatestVersion} installed successfully."
-                    : "D2RLoader installed successfully.";
+                statusText.Text = "D2RLoader installed successfully.";
                 statusText.Foreground = new SolidColorBrush(Color.Parse("#86D88F"));
                 progressBar.IsIndeterminate = false;
                 progressBar.Value = 100;
@@ -1131,17 +1100,13 @@ public partial class LaunchView : UserControl
                 {
                     new TextBlock
                     {
-                        Text = isUpdate
-                            ? $"D2RLoader {update!.LatestVersion} is available. You currently have {update.InstalledVersion}."
-                            : "D2RLoader is required for Online and Ladder modes, but it was not found beside D2R.exe.",
+                        Text = "D2RLoader is required for Online and Ladder modes, but it was not found beside D2R.exe.",
                         FontWeight = FontWeight.SemiBold,
                         TextWrapping = TextWrapping.Wrap
                     },
                     new TextBlock
                     {
-                        Text = isUpdate
-                            ? "Would you like the launcher to download and install the update now? Your loader configuration, plugins, and patches will be preserved."
-                            : "Would you like the launcher to download D2RLoader and extract it into your Diablo II: Resurrected installation?",
+                        Text = "Would you like the launcher to download D2RLoader and extract it into your Diablo II: Resurrected installation?",
                         TextWrapping = TextWrapping.Wrap
                     },
                     new TextBlock
@@ -2582,7 +2547,11 @@ public partial class LaunchView : UserControl
                 ? SelectedLadder?.LoaderType ?? LadderLoaderType.D2RLoader
                 : LadderLoaderType.D2RLoader;
 
-            if (profile.LaunchExperience is LaunchExperience.Online or LaunchExperience.Ladder)
+            if (D2RLoaderInstallerService.ShouldPromptForInstall(
+                    profile.InstallDirectory,
+                    profile.LaunchExperience,
+                    SelectedLadder?.LoaderType,
+                    SelectedLadder?.EffectiveRequiredLoader is not null))
             {
                 await PromptInstallD2RLoaderAsync(profile);
             }
