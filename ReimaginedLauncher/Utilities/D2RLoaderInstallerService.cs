@@ -26,9 +26,12 @@ public sealed class D2RLoaderInstallerService
     private const string VersionUrl = "https://d2rloader.net/api/v1/version";
     private const string LoaderExecutableName = "D2RLoader.exe";
     private const string ReimaginedHostExecutableName = "ReimaginedHost.exe";
+    private const string ReimaginedSidecarFileName = "ReimaginedHost.rlpk";
     private const long MaxPinnedArchiveBytes = 128L * 1024 * 1024;
     private static readonly string[] PinnedFileNames = [LoaderExecutableName, "D2RCore.dll", "d2rloader.mpq"];
     private static readonly string[] ReimaginedPinnedFileNames =
+        [ReimaginedHostExecutableName, ReimaginedSidecarFileName, "D2RRCore.dll", "ReimaginedHostRunner.dll", "ReimaginedRuntime.dll"];
+    private static readonly string[] ReimaginedLegacyPinnedFileNames =
         [ReimaginedHostExecutableName, "D2RRCore.dll", "ReimaginedHostRunner.dll", "ReimaginedRuntime.dll"];
     private readonly HttpClient _httpClient;
 
@@ -273,14 +276,27 @@ public sealed class D2RLoaderInstallerService
         var kind = expectedKind ?? loader.Kind;
         if (expectedKind is not null && loader.Kind != expectedKind.Value)
             return false;
-        var expectedFiles = kind == LadderLoaderType.ReimaginedLoader ? ReimaginedPinnedFileNames : PinnedFileNames;
-        if (loader.Files.Count != expectedFiles.Length)
+        if (kind == LadderLoaderType.ReimaginedLoader)
+        {
+            var hasSidecar = loader.Files.Any(file =>
+                string.Equals(file.Path, ReimaginedSidecarFileName, StringComparison.OrdinalIgnoreCase));
+            var reimaginedFiles = hasSidecar ? ReimaginedPinnedFileNames : ReimaginedLegacyPinnedFileNames;
+            var packedFileName = hasSidecar ? ReimaginedSidecarFileName : ReimaginedHostExecutableName;
+            if (loader.Files.Count != reimaginedFiles.Length)
+                return false;
+            return reimaginedFiles.All(name => loader.Files.Count(file =>
+                string.Equals(file.Path, name, StringComparison.OrdinalIgnoreCase)
+                && file.SizeBytes >= (string.Equals(name, packedFileName, StringComparison.OrdinalIgnoreCase)
+                    ? LocalD2rdsRigService.PackedHostMinimumBytes
+                    : 1)
+                && IsSha256(file.Sha256)) == 1);
+        }
+
+        if (loader.Files.Count != PinnedFileNames.Length)
             return false;
-        return expectedFiles.All(name => loader.Files.Count(file =>
+        return PinnedFileNames.All(name => loader.Files.Count(file =>
             string.Equals(file.Path, name, StringComparison.OrdinalIgnoreCase)
-            && file.SizeBytes >= (string.Equals(name, ReimaginedHostExecutableName, StringComparison.OrdinalIgnoreCase)
-                ? LocalD2rdsRigService.PackedHostMinimumBytes
-                : 1)
+            && file.SizeBytes >= 1
             && IsSha256(file.Sha256)) == 1);
     }
 
@@ -456,7 +472,8 @@ public sealed class D2RLoaderInstallerService
             ? StringComparison.OrdinalIgnoreCase
             : StringComparison.Ordinal;
 
-        using var archive = ZipFileService.OpenRead(archivePath);
+        ZipPermissionSanitizer.StripUnixPermissions(archivePath);
+        using var archive = ZipFile.OpenRead(archivePath);
         foreach (var entry in archive.Entries)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -521,7 +538,10 @@ public sealed class D2RLoaderInstallerService
         var normalized = relativePath.Replace('\\', '/');
         return normalized.StartsWith("d2rloader/config/", StringComparison.OrdinalIgnoreCase)
                || normalized.StartsWith("d2rloader/plugins/", StringComparison.OrdinalIgnoreCase)
-               || normalized.StartsWith("d2rloader/patches/", StringComparison.OrdinalIgnoreCase);
+               || normalized.StartsWith("d2rloader/patches/", StringComparison.OrdinalIgnoreCase)
+               || normalized.StartsWith("rl/config/", StringComparison.OrdinalIgnoreCase)
+               || normalized.StartsWith("rl/plugins/", StringComparison.OrdinalIgnoreCase)
+               || normalized.StartsWith("rl/patches/", StringComparison.OrdinalIgnoreCase);
     }
 
     private static void TryDeleteDirectory(string path)

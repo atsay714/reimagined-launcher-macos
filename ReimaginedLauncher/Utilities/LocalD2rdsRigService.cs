@@ -51,7 +51,10 @@ public static class LocalD2rdsRigService
 
     // Never mirrored, never removed: the launcher writes configs (some hold
     // tokens), logs are the game's, ladder-disabled is the extension policy's.
-    private static readonly string[] KeptPrefixes = ["d2rloader/config/", "d2rloader/logs/", "d2rloader/ladder-disabled/"];
+    // rl/config and rl/logs are the Reimagined Loader's own: native plugins keep
+    // their settings and logs there, and a hand-edited setting must outlive a start.
+    private static readonly string[] KeptPrefixes =
+        ["d2rloader/config/", "d2rloader/logs/", "d2rloader/ladder-disabled/", "rl/config/", "rl/logs/"];
     private static readonly string[] SkippedExtensions = [".pdb", ".ilk", ".exp", ".lib", ".bak", ".tmp"];
 
     // Plugins that talk to the API but have no launcher config step: pointed at
@@ -70,10 +73,14 @@ public static class LocalD2rdsRigService
     /// it sits beside D2RLoader.exe and D2RLoader's own D2RCore.dll.
     /// </summary>
     public static readonly string[] ReimaginedLoaderFiles =
+        ["ReimaginedHost.exe", "ReimaginedHost.rlpk", "D2RRCore.dll", "ReimaginedHostRunner.dll", "ReimaginedRuntime.dll"];
+
+    private static readonly string[] ReimaginedLoaderBaseFiles =
         ["ReimaginedHost.exe", "D2RRCore.dll", "ReimaginedHostRunner.dll", "ReimaginedRuntime.dll"];
 
-    // The packed host carries the engine (about 18 MB); the unpacked dev stub is a few KB
-    // and will not start without --unpatched-engine or --package-host.
+    // The packed container (ReimaginedHost.rlpk sidecar, or legacy overlay-packed ReimaginedHost.exe)
+    // carries the engine (about 18 MB); an unpacked dev host is ~72 KB and will not start without
+    // --unpatched-engine or --package-host.
     internal const long PackedHostMinimumBytes = 1024 * 1024;
 
     /// <summary>Why the rig cannot start with this loader, or null.</summary>
@@ -90,15 +97,30 @@ public static class LocalD2rdsRigService
         return Problem(installDirectory);
     }
 
-    /// <summary>Why the D2R folder cannot run the Reimagined Loader client, or null when its 4 files are there.</summary>
+    /// <summary>Why the D2R folder cannot run the Reimagined Loader client, or null when its files are there.</summary>
     public static string? ReimaginedLoaderProblem(string installDirectory)
     {
-        var missing = ReimaginedLoaderFiles.Where(name => !File.Exists(Path.Combine(installDirectory, name))).ToArray();
+        var sidecarPath = Path.Combine(installDirectory, "ReimaginedHost.rlpk");
+        var hostPath = Path.Combine(installDirectory, "ReimaginedHost.exe");
+        var hasSidecar = File.Exists(sidecarPath);
+        var hasLegacyPackedHost = !hasSidecar && File.Exists(hostPath)
+            && new FileInfo(hostPath).Length >= PackedHostMinimumBytes;
+
+        var requiredFiles = hasLegacyPackedHost ? ReimaginedLoaderBaseFiles : ReimaginedLoaderFiles;
+        var missing = requiredFiles.Where(name => !File.Exists(Path.Combine(installDirectory, name))).ToArray();
         if (missing.Length > 0)
-            return $"The D2R folder is missing {string.Join(", ", missing)}. Copy the Reimagined Loader's 4 files from "
+            return $"The D2R folder is missing {string.Join(", ", missing)}. Copy the Reimagined Loader's 5 files from "
                    + @"reimagined-loader out\dist (scripts\build-dist.ps1) into it.";
-        if (new FileInfo(Path.Combine(installDirectory, "ReimaginedHost.exe")).Length < PackedHostMinimumBytes)
-            return @"The D2R folder's ReimaginedHost.exe is the unpacked dev host; copy the packed one from reimagined-loader out\dist.";
+
+        if (hasSidecar)
+        {
+            if (new FileInfo(sidecarPath).Length < PackedHostMinimumBytes)
+                return @"The D2R folder's ReimaginedHost.rlpk is incomplete; copy the packed files from reimagined-loader out\dist.";
+            return null;
+        }
+
+        if (new FileInfo(hostPath).Length < PackedHostMinimumBytes)
+            return @"The D2R folder's ReimaginedHost.exe is the unpacked dev host and ReimaginedHost.rlpk is missing; copy the packed files from reimagined-loader out\dist.";
         return null;
     }
 

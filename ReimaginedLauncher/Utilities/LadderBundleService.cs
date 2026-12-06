@@ -886,39 +886,42 @@ public sealed class LadderBundleService(
             RecurseSubdirectories = true,
             AttributesToSkip = FileAttributes.ReparsePoint
         };
-        foreach (var folder in new[] { "config", "logs" })
+        foreach (var loaderFolder in new[] { "d2rloader", "rl" })
         {
-            var source = Path.Combine(modRoot, "d2rloader", folder);
-            if (!Directory.Exists(source)
-                || (File.GetAttributes(source) & FileAttributes.ReparsePoint) != 0)
-                continue;
-
-            foreach (var path in Directory.EnumerateFiles(source, "*", options))
+            foreach (var folder in new[] { "config", "logs" })
             {
-                var relative = Path.GetRelativePath(modRoot, path).Replace('\\', '/');
-                var signedPath = "mods/Reimagined/" + relative;
-                var target = Path.Combine(stagedModRoot, relative.Replace('/', Path.DirectorySeparatorChar));
-                var playerFilter = LadderRuntimeFileService.IsPlayerFilterPath(signedPath);
-                if ((!playerFilter && (bundleTargets.Contains(signedPath) || File.Exists(target)))
-                    || !LadderRuntimeFileService.IsGeneratedRuntimePath(signedPath))
+                var source = Path.Combine(modRoot, loaderFolder, folder);
+                if (!Directory.Exists(source)
+                    || (File.GetAttributes(source) & FileAttributes.ReparsePoint) != 0)
                     continue;
 
-                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                File.Copy(path, target, overwrite: playerFilter);
-            }
-        }
+                foreach (var path in Directory.EnumerateFiles(source, "*", options))
+                {
+                    var relative = Path.GetRelativePath(modRoot, path).Replace('\\', '/');
+                    var signedPath = "mods/Reimagined/" + relative;
+                    var target = Path.Combine(stagedModRoot, relative.Replace('/', Path.DirectorySeparatorChar));
+                    var playerFilter = LadderRuntimeFileService.IsPlayerFilterPath(signedPath);
+                    if ((!playerFilter && (bundleTargets.Contains(signedPath) || File.Exists(target)))
+                        || !LadderRuntimeFileService.IsGeneratedRuntimePath(signedPath))
+                        continue;
 
-        var sourceLegacyFilter = Path.Combine(modRoot, "d2rloader", "config", "filter.json");
-        var stagedFilterDir = Path.Combine(stagedModRoot, "d2rloader", "config", "filter");
-        var stagedLegacyFilter = Path.Combine(stagedModRoot, "d2rloader", "config", "filter.json");
-        var hasSourceLegacy = File.Exists(sourceLegacyFilter)
-                              && (File.GetAttributes(sourceLegacyFilter) & FileAttributes.ReparsePoint) == 0;
-        if (!hasSourceLegacy
-            && Directory.Exists(stagedFilterDir)
-            && Directory.EnumerateFiles(stagedFilterDir, "*.json", SearchOption.TopDirectoryOnly).Any()
-            && File.Exists(stagedLegacyFilter))
-        {
-            File.Delete(stagedLegacyFilter);
+                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                    File.Copy(path, target, overwrite: playerFilter);
+                }
+            }
+
+            var sourceLegacyFilter = Path.Combine(modRoot, loaderFolder, "config", "filter.json");
+            var stagedFilterDir = Path.Combine(stagedModRoot, loaderFolder, "config", "filter");
+            var stagedLegacyFilter = Path.Combine(stagedModRoot, loaderFolder, "config", "filter.json");
+            var hasSourceLegacy = File.Exists(sourceLegacyFilter)
+                                  && (File.GetAttributes(sourceLegacyFilter) & FileAttributes.ReparsePoint) == 0;
+            if (!hasSourceLegacy
+                && Directory.Exists(stagedFilterDir)
+                && Directory.EnumerateFiles(stagedFilterDir, "*.json", SearchOption.TopDirectoryOnly).Any()
+                && File.Exists(stagedLegacyFilter))
+            {
+                File.Delete(stagedLegacyFilter);
+            }
         }
     }
 
@@ -1290,13 +1293,23 @@ public sealed class LadderBundleService(
                 return false;
             }
 
-            publicKey.ImportFromPem(pem);
-            return true;
+            try
+            {
+                publicKey.ImportFromPem(pem);
+                return true;
+            }
+            catch (CryptographicException)
+            {
+                publicKey.Dispose();
+                if (P256EcdsaPublicKey.TryCreate(pem, out publicKey))
+                    return true;
+                throw;
+            }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CryptographicException or InvalidDataException)
         {
             problem = $"No trusted public key could be loaded for '{keyId}': {exception.Message}";
-            publicKey.Dispose();
+            publicKey?.Dispose();
             publicKey = null!;
             return false;
         }

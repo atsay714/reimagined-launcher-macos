@@ -46,6 +46,63 @@ public sealed class D2RLoaderInstallerServiceTests : IDisposable
     }
 
     [Fact]
+    public void InstallerPreservesExistingUserManagedRlPaths()
+    {
+        var archivePath = CreateArchive(
+            ("ReimaginedHost.exe", "new-host"),
+            ("rl/config/rl.toml", "default-rl-config"),
+            ("rl/plugins/custom.rlplugin.dll", "default-plugin"),
+            ("rl/patches/custom.json", "default-patch"),
+            ("rl/data/runtime.bin", "new-runtime"));
+        var stagingDirectory = Path.Combine(_testDirectory, "staging-rl");
+        var installDirectory = Path.Combine(_testDirectory, "install-rl");
+        Directory.CreateDirectory(Path.Combine(installDirectory, "rl", "config"));
+        Directory.CreateDirectory(Path.Combine(installDirectory, "rl", "plugins"));
+        Directory.CreateDirectory(Path.Combine(installDirectory, "rl", "patches"));
+        File.WriteAllText(Path.Combine(installDirectory, "rl", "config", "rl.toml"), "user-rl-config");
+        File.WriteAllText(Path.Combine(installDirectory, "rl", "plugins", "custom.rlplugin.dll"), "user-plugin");
+        File.WriteAllText(Path.Combine(installDirectory, "rl", "patches", "custom.json"), "user-patch");
+
+        D2RLoaderInstallerService.ExtractArchive(archivePath, stagingDirectory);
+        D2RLoaderInstallerService.InstallExtractedFiles(
+            stagingDirectory,
+            installDirectory,
+            executableName: D2RLoaderInstallerService.ExecutableName(LadderLoaderType.ReimaginedLoader));
+
+        Assert.Equal("new-host", File.ReadAllText(Path.Combine(installDirectory, "ReimaginedHost.exe")));
+        Assert.Equal("user-rl-config", File.ReadAllText(Path.Combine(installDirectory, "rl", "config", "rl.toml")));
+        Assert.Equal("user-plugin", File.ReadAllText(Path.Combine(installDirectory, "rl", "plugins", "custom.rlplugin.dll")));
+        Assert.Equal("user-patch", File.ReadAllText(Path.Combine(installDirectory, "rl", "patches", "custom.json")));
+        Assert.Equal("new-runtime", File.ReadAllText(Path.Combine(installDirectory, "rl", "data", "runtime.bin")));
+    }
+
+    [Fact]
+    public void InstallerIgnoresReadOnlyUnixPermissionsStoredInTheArchive()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var archivePath = CreateArchive(
+            ("D2RLoader.exe", "loader"),
+            ("D2RCore.dll", "core"));
+        using (var archive = ZipFile.Open(archivePath, ZipArchiveMode.Update))
+        {
+            foreach (var entry in archive.Entries)
+            {
+                entry.ExternalAttributes = unchecked((int)(0x8124u << 16));
+            }
+        }
+        var stagingDirectory = Path.Combine(_testDirectory, "staging");
+        var installDirectory = Path.Combine(_testDirectory, "install");
+
+        D2RLoaderInstallerService.ExtractArchive(archivePath, stagingDirectory);
+        D2RLoaderInstallerService.InstallExtractedFiles(stagingDirectory, installDirectory);
+
+        var expected = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        Assert.Equal(expected, File.GetUnixFileMode(Path.Combine(stagingDirectory, "D2RCore.dll")) & expected);
+        Assert.Equal(expected, File.GetUnixFileMode(Path.Combine(installDirectory, "D2RCore.dll")) & expected);
+        Assert.Equal("core", File.ReadAllText(Path.Combine(installDirectory, "D2RCore.dll")));
+    }
+
+    [Fact]
     public void ExtractArchiveRejectsPathsOutsideTheStagingDirectory()
     {
         var archivePath = CreateArchive(
@@ -196,6 +253,36 @@ public sealed class D2RLoaderInstallerServiceTests : IDisposable
         var hostBytes = PackedHostBytes();
         var validPin = ReimaginedPin(archivePath, hostBytes, "MZcore"u8.ToArray(), "MZrunner"u8.ToArray(), "MZruntime"u8.ToArray());
         Assert.False(D2RLoaderInstallerService.IsValidPin(validPin with { Files = validPin.Files.Take(3).ToArray() }, LadderLoaderType.ReimaginedLoader));
+    }
+
+    [Fact]
+    public async Task PinnedReimaginedLoaderSidecarInstallPlacesAllFiveFilesBesideD2RLoader()
+    {
+        var hostBytes = "MZstub"u8.ToArray();
+        var sidecarBytes = PackedHostBytes();
+        var archivePath = CreateBinaryArchive(
+            ("ReimaginedHost.exe", hostBytes),
+            ("ReimaginedHost.rlpk", sidecarBytes),
+            ("D2RRCore.dll", "MZcore"u8.ToArray()),
+            ("ReimaginedHostRunner.dll", "MZrunner"u8.ToArray()),
+            ("ReimaginedRuntime.dll", "MZruntime"u8.ToArray()));
+        var installDirectory = CreateInstallDirectory();
+        var pin = ReimaginedSidecarPin(archivePath, hostBytes, sidecarBytes, "MZcore"u8.ToArray(), "MZrunner"u8.ToArray(), "MZruntime"u8.ToArray());
+
+        Assert.True(D2RLoaderInstallerService.IsValidPin(pin, LadderLoaderType.ReimaginedLoader));
+        Assert.Equal(5, (await D2RLoaderInstallerService.GetPinnedMismatchesAsync(installDirectory, pin)).Count);
+
+        await new D2RLoaderInstallerService(new HttpClient()).InstallPinnedAsync(
+            installDirectory,
+            pin,
+            (path, _) => { File.Copy(archivePath, path); return Task.CompletedTask; },
+            expectedKind: LadderLoaderType.ReimaginedLoader);
+
+        Assert.Empty(await D2RLoaderInstallerService.GetPinnedMismatchesAsync(installDirectory, pin));
+        Assert.Null(LocalD2rdsRigService.ReimaginedLoaderProblem(installDirectory));
+
+        var smallSidecarPin = ReimaginedSidecarPin(archivePath, hostBytes, "tiny"u8.ToArray(), "MZcore"u8.ToArray(), "MZrunner"u8.ToArray(), "MZruntime"u8.ToArray());
+        Assert.False(D2RLoaderInstallerService.IsValidPin(smallSidecarPin, LadderLoaderType.ReimaginedLoader));
     }
 
     [Fact]
@@ -367,6 +454,23 @@ public sealed class D2RLoaderInstallerServiceTests : IDisposable
         "/ladders/id/loader/download",
         LadderLoaderType.ReimaginedLoader);
 
+    private static LadderD2RLoaderResponse ReimaginedSidecarPin(
+        string archivePath, byte[] host, byte[] sidecar, byte[] core, byte[] runner, byte[] runtime) => new(
+        "0.1.0-2026-12-02-abc1234",
+        "ReimaginedLoader-0.1.0-2026-12-02-abc1234.zip",
+        Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(archivePath))),
+        new FileInfo(archivePath).Length,
+        [
+            new("ReimaginedHost.exe", Convert.ToHexString(SHA256.HashData(host)), host.Length),
+            new("ReimaginedHost.rlpk", Convert.ToHexString(SHA256.HashData(sidecar)), sidecar.Length),
+            new("D2RRCore.dll", Convert.ToHexString(SHA256.HashData(core)), core.Length),
+            new("ReimaginedHostRunner.dll", Convert.ToHexString(SHA256.HashData(runner)), runner.Length),
+            new("ReimaginedRuntime.dll", Convert.ToHexString(SHA256.HashData(runtime)), runtime.Length)
+        ],
+        DateTimeOffset.UtcNow,
+        "/ladders/id/loader/download",
+        LadderLoaderType.ReimaginedLoader);
+
     private string CreateBinaryArchive(params (string Path, byte[] Content)[] entries)
     {
         Directory.CreateDirectory(_testDirectory);
@@ -406,7 +510,7 @@ public sealed class D2RLoaderInstallerServiceTests : IDisposable
     {
         Directory.CreateDirectory(_testDirectory);
         var archivePath = Path.Combine(_testDirectory, $"{Guid.NewGuid():N}.zip");
-        using var archive = ZipFileService.Open(archivePath, ZipArchiveMode.Create);
+        using var archive = ZipFile.Open(archivePath, ZipArchiveMode.Create);
         foreach (var (path, content) in entries)
         {
             var entry = archive.CreateEntry(path);
