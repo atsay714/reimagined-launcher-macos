@@ -589,12 +589,14 @@ public class GameLauncherService
         var launchParameters = string.IsNullOrWhiteSpace(launchParamOverride)
             ? LaunchParameters
             : launchParamOverride;
-        var useReimaginedLoader = profile.LaunchExperience == LaunchExperience.Ladder
-                                  && loaderType == LadderLoaderType.ReimaginedLoader;
+        var useReimaginedLoader = ShouldUseReimaginedLoader(profile, loaderType);
 
         if (useReimaginedLoader)
         {
-            if (!D2RLoaderService.CanUseLadderLoader(profile, loaderType, allowMissingLoader: false, out var reason))
+            var canLaunchReimagined = profile.LaunchExperience == LaunchExperience.Online
+                ? D2RLoaderService.CanUseOnlineExperience(profile, out var reason)
+                : D2RLoaderService.CanUseLadderLoader(profile, loaderType, allowMissingLoader: false, out reason);
+            if (!canLaunchReimagined)
             {
                 return $"Reimagined Loader unavailable: {reason}";
             }
@@ -636,7 +638,7 @@ public class GameLauncherService
 
         if (UsesD2RLoader(profile))
         {
-            if (!D2RLoaderService.CanUseOnlineExperience(profile, out var reason))
+            if (!CanUseD2RLoaderBinary(profile, out var reason))
             {
                 return $"D2RLoader unavailable: {reason}";
             }
@@ -794,8 +796,7 @@ public class GameLauncherService
         var launchParameters = string.IsNullOrWhiteSpace(launchParamOverride)
             ? LaunchParameters
             : launchParamOverride;
-        var useReimaginedLoader = profile.LaunchExperience == LaunchExperience.Ladder
-                                  && loaderType == LadderLoaderType.ReimaginedLoader;
+        var useReimaginedLoader = ShouldUseReimaginedLoader(profile, loaderType);
 
         string executablePath;
         string finalArgs;
@@ -809,10 +810,13 @@ public class GameLauncherService
             {
                 if (useReimaginedLoader)
                 {
-                    if (!D2RLoaderService.CanUseLadderLoader(profile, loaderType, allowMissingLoader: false, out var reason))
+                    var canLaunchReimagined = profile.LaunchExperience == LaunchExperience.Online
+                        ? D2RLoaderService.CanUseOnlineExperience(profile, out var reason)
+                        : D2RLoaderService.CanUseLadderLoader(profile, loaderType, allowMissingLoader: false, out reason);
+                    if (!canLaunchReimagined)
                         throw new InvalidOperationException(reason ?? "Reimagined Loader is not available.");
                 }
-                else if (UsesD2RLoader(profile) && !D2RLoaderService.CanUseOnlineExperience(profile, out var reason))
+                else if (UsesD2RLoader(profile) && !CanUseD2RLoaderBinary(profile, out var reason))
                 {
                     throw new InvalidOperationException(reason ?? "D2RLoader is not available.");
                 }
@@ -857,7 +861,10 @@ public class GameLauncherService
         }
         else if (useReimaginedLoader)
         {
-            if (!D2RLoaderService.CanUseLadderLoader(profile, loaderType, allowMissingLoader: false, out var reason))
+            var canLaunchReimagined = profile.LaunchExperience == LaunchExperience.Online
+                ? D2RLoaderService.CanUseOnlineExperience(profile, out var reason)
+                : D2RLoaderService.CanUseLadderLoader(profile, loaderType, allowMissingLoader: false, out reason);
+            if (!canLaunchReimagined)
             {
                 Notifications.SendNotification(reason ?? "Reimagined Loader is not available.", "Warning");
                 return null;
@@ -904,7 +911,7 @@ public class GameLauncherService
         }
         else if (UsesD2RLoader(profile))
         {
-            if (!D2RLoaderService.CanUseOnlineExperience(profile, out var reason))
+            if (!CanUseD2RLoaderBinary(profile, out var reason))
             {
                 Notifications.SendNotification(reason ?? "D2RLoader is not available.", "Warning");
                 return null;
@@ -1217,10 +1224,30 @@ public class GameLauncherService
         return profile.LaunchExperience is LaunchExperience.Online or LaunchExperience.Ladder;
     }
 
+    internal static bool CanUseD2RLoaderBinary(InstallationProfile profile, out string? reason)
+    {
+        return profile.LaunchExperience == LaunchExperience.Ladder
+            ? D2RLoaderService.CanUseLadderLoader(profile, LadderLoaderType.D2RLoader, allowMissingLoader: false, out reason)
+            : D2RLoaderService.CanUseOnlineExperience(profile, out reason);
+    }
+
+    internal static bool ShouldUseReimaginedLoader(InstallationProfile profile, LadderLoaderType loaderType)
+    {
+        if (profile.LaunchExperience == LaunchExperience.Ladder)
+        {
+            return loaderType == LadderLoaderType.ReimaginedLoader;
+        }
+
+        return profile.LaunchExperience == LaunchExperience.Online
+               && !D2RLoaderService.IsInstalled(profile.InstallDirectory)
+               && !string.IsNullOrWhiteSpace(profile.InstallDirectory)
+               && LocalD2rdsRigService.ReimaginedLoaderProblem(profile.InstallDirectory) is null;
+    }
+
     public string? GetExpectedGameExecutablePath(LadderLoaderType loaderType = LadderLoaderType.D2RLoader)
     {
         var profile = MainWindow.Settings.CurrentProfile;
-        if (profile.LaunchExperience == LaunchExperience.Ladder && loaderType == LadderLoaderType.ReimaginedLoader)
+        if (ShouldUseReimaginedLoader(profile, loaderType))
         {
             var normalized = InstallDirectoryValidator.NormalizeInstallDirectory(profile.InstallDirectory);
             return string.IsNullOrWhiteSpace(normalized)
